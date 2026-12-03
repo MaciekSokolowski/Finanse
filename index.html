@@ -145,6 +145,10 @@ nav svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;st
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(156px + var(--safeB));background:var(--ink);color:var(--bg);border-radius:12px;padding:10px 14px;display:none;gap:14px;align-items:center;z-index:12;font-size:15px;max-width:calc(100% - 36px);white-space:nowrap}
 .toast.show{display:flex}
 .toast button{color:var(--bg);font-weight:700;text-decoration:underline;min-height:32px}
+.lock{position:fixed;inset:0;z-index:20;background:var(--bg);display:none;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px}
+.lock.on{display:flex}
+.lock img{width:76px;height:76px;border-radius:18px}
+.pin{width:170px;height:52px;text-align:center;font-size:24px;letter-spacing:.4em;border-radius:12px;border:1px solid var(--line);background:var(--card)}
 .warnbox{background:color-mix(in srgb,var(--warn) 16%,transparent);border-radius:12px;padding:10px 12px;font-size:14px;margin-bottom:12px}
 </style>
 </head>
@@ -154,6 +158,7 @@ nav svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;st
 <nav><div id="nav"></div></nav>
 <div class="back" id="back"><div class="sheet" id="sheet" role="dialog" aria-modal="true"></div></div>
 <div class="toast" id="toast"><span id="toastT"></span><button id="toastB">Cofnij</button></div>
+<div class="lock" id="lock"><img src="apple-touch-icon.png" alt=""><h1>Portfel</h1><button class="btn pri" id="lkF">Odblokuj Face ID</button><input class="pin" id="lkP" inputmode="numeric" maxlength="4" placeholder="PIN" type="password" autocomplete="off" aria-label="PIN zapasowy"><div class="err" id="lkE"></div></div>
 <input type="file" id="fileIn" accept="application/json,.json" hidden>
 <script>
 {
@@ -180,7 +185,7 @@ const COLORS=['#1d2bd8','#e0533d','#f2a516','#14946b','#8a4fd8','#d63c8c','#2a9b
 function defaults(){
   const exp=['Jedzenie','Transport','Rozrywka','Sport i zdrowie','Zakupy','Rachunki','Edukacja','Inne'];
   const inc=['Korepetycje','Praca','Prezent','Inne'];
-  return{v:1,tx:[],goals:[],cats:{
+  return{v:1,period:'week',start:0,tx:[],goals:[],cats:{
     exp:exp.map((n,i)=>({id:'e'+i,name:n,color:COLORS[i],budget:0})),
     inc:inc.map((n,i)=>({id:'i'+i,name:n,color:COLORS[(i+3)%COLORS.length]}))}};
 }
@@ -190,42 +195,63 @@ if(!S||!Array.isArray(S.tx))S=defaults();
 function save(){try{localStorage.setItem(KEY,JSON.stringify(S));storageOk=true}catch(e){storageOk=false}}
 try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch(e){}
 
-let view='home',cur=monthOf(today()),q='',fType='all',undo=null,toastTimer=0;
+function migrate(){if(!S.period){for(const c of S.cats.exp)if(c.budget)c.budget=Math.round(c.budget*12/52/100)*100;S.period='week'}if(typeof S.start!=='number')S.start=0}
+migrate();
+const weekStart=x=>{const d=parseD(x);d.setDate(d.getDate()-(d.getDay()+6)%7);return dstr(d)};
+const addD=(x,k)=>{const d=parseD(x);d.setDate(d.getDate()+k);return dstr(d)};
+let view='home',cur=monthOf(today()),curW=weekStart(today()),q='',fType='all',undo=null,toastTimer=0;
 
 const cat=(type,id)=>S.cats[type].find(c=>c.id===id)||{name:'Bez kategorii',color:'#999'};
 const monthTx=m=>S.tx.filter(t=>monthOf(t.date)===m);
 const byDateDesc=(a,b)=>b.date.localeCompare(a.date)||(b.ts||0)-(a.ts||0);
-function sums(m){
+const mRange=m=>({from:m+'-01',to:m+'-31'});
+const wRange=w=>({from:w,to:addD(w,6)});
+const inR=(x,r)=>x>=r.from&&x<=r.to;
+const rangeTx=r=>S.tx.filter(t=>inR(t.date,r));
+function sums(r){
   let inc=0,exp=0,sav=0;
-  for(const t of monthTx(m))t.type==='inc'?inc+=t.amount:exp+=t.amount;
-  for(const g of S.goals)for(const h of g.hist)if(monthOf(h.date)===m)sav+=h.amount;
+  for(const t of rangeTx(r))t.type==='inc'?inc+=t.amount:exp+=t.amount;
+  for(const g of S.goals)for(const h of g.hist)if(inR(h.date,r))sav+=h.amount;
   return{inc,exp,sav,bal:inc-exp-sav};
 }
-function spentBy(m){const o={};for(const t of monthTx(m))if(t.type==='exp')o[t.cat]=(o[t.cat]||0)+t.amount;return o}
+function spentBy(r){const o={};for(const t of rangeTx(r))if(t.type==='exp')o[t.cat]=(o[t.cat]||0)+t.amount;return o}
+function totals(){
+  let all=S.start;for(const t of S.tx)all+=t.type==='inc'?t.amount:-t.amount;
+  const goals=S.goals.reduce((a,g)=>a+g.saved,0);return{all,goals,free:all-goals};
+}
+const wLabel=w=>{const a=parseD(w),z=parseD(addD(w,6)),o={day:'numeric',month:'short'};
+  return a.getMonth()===z.getMonth()?`${a.getDate()}–${z.toLocaleDateString('pl-PL',o)}`:`${a.toLocaleDateString('pl-PL',o)} – ${z.toLocaleDateString('pl-PL',o)}`};
+const perW=()=>S.period==='week';
 
 const txRow=t=>{const c=cat(t.type,t.cat);return`<button class="tx" data-edit="${esc(t.id)}"><i class="dot" style="background:${esc(c.color)}"></i><span class="tn"><b>${esc(c.name)}</b><small>${esc(t.note||parseD(t.date).toLocaleDateString('pl-PL',{day:'numeric',month:'long'}))}</small></span><span class="ta ${t.type}">${t.type==='inc'?'+':'−'}${money(t.amount)}</span></button>`};
 const monSw=()=>`<div class="mon"><button data-mon="-1" aria-label="Poprzedni miesiąc">‹</button><span>${monthName(cur)}</span><button data-mon="1" aria-label="Następny miesiąc">›</button></div>`;
+const wkSw=()=>`<div class="mon"><button data-wk="-1" aria-label="Poprzedni tydzień">‹</button><span>${esc(wLabel(curW))}</span><button data-wk="1" aria-label="Następny tydzień">›</button></div>`;
 const emptyBox=msg=>`<div class="empty"><p>${msg}</p><div class="btns"><button class="btn pri" data-add>Dodaj transakcję</button>${S.tx.length?'':'<button class="btn" data-sample>Wczytaj dane przykładowe</button>'}</div></div>`;
 
 function vHome(){
-  const s=sums(cur),sp=spentBy(cur),isNow=cur===monthOf(today());
+  const W=perW(),r=W?wRange(curW):mRange(cur),s=sums(r),sp=spentBy(r),tod=today(),isNow=inR(tod,r);
+  const per=W?'tydzień':'miesiąc',perIn=W?'w tym tygodniu':'w tym miesiącu';
   const buds=S.cats.exp.filter(c=>c.budget>0).map(c=>({c,sp:sp[c.id]||0,p:(sp[c.id]||0)/c.budget})).sort((a,b)=>b.p-a.p);
   const totB=buds.reduce((a,b)=>a+b.c.budget,0),totS=buds.reduce((a,b)=>a+b.sp,0);
   let info='';
   if(isNow&&totB>0){
-    const d=new Date(),dim=new Date(d.getFullYear(),d.getMonth()+1,0).getDate(),left=dim-d.getDate()+1,rest=totB-totS;
-    info=rest>0?`<p class="note">Z budżetów zostało <b>${money(rest)}</b> – to <b>${money(Math.floor(rest/left))}</b> dziennie przez ${left} ${left===1?'dzień':'dni'}.</p>`:`<p class="note">Budżety na ten miesiąc są przekroczone o <b>${money(-rest)}</b>.</p>`;
+    const end=W?parseD(r.to):(d=>new Date(d.getFullYear(),d.getMonth()+1,0))(new Date());
+    const left=Math.round((end-parseD(tod))/864e5)+1,rest=totB-totS;
+    info=rest>0?`<p class="note">Z budżetów zostało <b>${money(rest)}</b> – to <b>${money(Math.floor(rest/left))}</b> dziennie przez ${left} ${left===1?'dzień':'dni'}.</p>`:`<p class="note">Budżety na ten ${per} są przekroczone o <b>${money(-rest)}</b>.</p>`;
   }
-  const recent=monthTx(cur).sort(byDateDesc).slice(0,6);
-  return`<header><h1>Portfel</h1>${monSw()}</header>
+  const T=totals();
+  const wallet=S.start||S.tx.length?`<h2>Twoje pieniądze</h2><div class="trio"><div><span>Łącznie</span><b class="${T.all<0?'neg':''}">${money0(T.all)}</b></div><div><span>Na celach</span><b>${money0(T.goals)}</b></div><div><span>Wolne</span><b class="${T.free<0?'neg':''}">${money0(T.free)}</b></div></div>${S.start?'':'<p class="note">Masz już jakieś oszczędności? <button data-nav="set" style="color:var(--acc);font-weight:600">Wpisz kwotę startową</button>, a „Łącznie” pokaże prawdziwy stan.</p>'}`:'';
+  const recent=rangeTx(r).sort(byDateDesc).slice(0,6);
+  return`<header><h1>Portfel</h1>${W?wkSw():monSw()}</header>
   ${storageOk?'':'<div class="warnbox">Ta przeglądarka nie pozwala zapisywać danych – zmiany znikną po zamknięciu. Zainstaluj aplikację na ekranie początkowym.</div>'}
-  <section class="hero"><div class="lbl">Zostało w tym miesiącu</div><div class="big ${s.bal<0?'neg':''}">${money(s.bal)}</div>
+  <section class="hero"><div class="lbl">${isNow?'Zostało '+perIn:(W?'Bilans tygodnia':'Bilans miesiąca')}</div><div class="big ${s.bal<0?'neg':''}">${money(s.bal)}</div>
   <div class="trio"><div><span>Przychody</span><b class="incC">${money0(s.inc)}</b></div><div><span>Wydatki</span><b>${money0(s.exp)}</b></div><div><span>Na cele</span><b>${money0(s.sav)}</b></div></div>${info}</section>
-  <h2>Budżety <small>${totB?money0(totS)+' z '+money0(totB):''}</small></h2>
+  <h2>Budżety ${W?'tygodniowe':'miesięczne'} <small>${totB?money0(totS)+' z '+money0(totB):''}</small></h2>
   ${buds.length?`<div class="set">${buds.map(b=>`<div class="bud"><div class="t"><span>${esc(b.c.name)}</span><span>${money0(b.sp)} / ${money0(b.c.budget)}</span></div><div class="bar"><i class="${b.p>=1?'o':b.p>=.8?'w':''}" style="width:${Math.min(100,b.p*100).toFixed(1)}%"></i></div></div>`).join('')}</div>`
-  :`<div class="empty"><p>Ustaw miesięczne limity dla kategorii, a tutaj zobaczysz, ile z nich już wydałeś.</p><button class="btn" data-nav="set">Ustaw budżety</button></div>`}
+  :`<div class="empty"><p>Ustaw ${W?'tygodniowe':'miesięczne'} limity dla kategorii, a tutaj zobaczysz, ile z nich już wydałeś.</p><button class="btn" data-nav="set">Ustaw budżety</button></div>`}
+  ${wallet}
   <h2>Ostatnie <small>${recent.length?'<button data-nav="hist" style="color:var(--acc)">Wszystkie</button>':''}</small></h2>
-  ${recent.length?`<div class="list">${recent.map(txRow).join('')}</div>`:emptyBox('Brak transakcji w tym miesiącu.')}`;
+  ${recent.length?`<div class="list">${recent.map(txRow).join('')}</div>`:emptyBox(`Brak transakcji ${W?'w tym tygodniu':'w tym miesiącu'}.`)}`;
 }
 
 function vHist(){
@@ -246,11 +272,11 @@ function histList(){
 }
 
 function vStats(){
-  const sp=spentBy(cur),s=sums(cur);
+  const sp=spentBy(mRange(cur)),s=sums(mRange(cur));
   const data=Object.entries(sp).map(([id,v])=>({c:cat('exp',id),v})).sort((a,b)=>b.v-a.v);
   const R=70,C=2*Math.PI*R;let off=0;
   const segs=data.map(d=>{const len=d.v/s.exp*C;const o=`<circle r="${R}" cx="100" cy="100" fill="none" stroke="${esc(d.c.color)}" stroke-width="28" stroke-dasharray="${len.toFixed(2)} ${(C-len).toFixed(2)}" stroke-dashoffset="${(-off).toFixed(2)}" transform="rotate(-90 100 100)"/>`;off+=len;return o}).join('');
-  const months=[...Array(6)].map((_,i)=>shiftM(cur,i-5)),ms=months.map(m=>({m,...sums(m)}));
+  const months=[...Array(6)].map((_,i)=>shiftM(cur,i-5)),ms=months.map(m=>({m,...sums(mRange(m))}));
   const mx=Math.max(1,...ms.map(x=>Math.max(x.inc,x.exp)));
   const withData=ms.filter(x=>x.inc||x.exp);
   const avgE=withData.length?withData.reduce((a,x)=>a+x.exp,0)/withData.length:0;
@@ -294,7 +320,13 @@ function vGoals(){
 function vSet(){
   const catRows=type=>S.cats[type].map(c=>`<div class="cat"><i class="dot" style="background:${esc(c.color)}"></i><input class="nm" data-cn="${type}:${esc(c.id)}" value="${esc(c.name)}" aria-label="Nazwa kategorii">${type==='exp'?`<input class="lim" data-cb="${esc(c.id)}" inputmode="decimal" placeholder="limit" value="${c.budget?String(c.budget/100).replace('.',','):''}" aria-label="Miesięczny limit dla ${esc(c.name)}">`:''}<button class="x" data-cdel="${type}:${esc(c.id)}" aria-label="Usuń kategorię">×</button></div>`).join('');
   return`<header><h1>Ustawienia</h1></header>
-  <h2>Kategorie wydatków <small>limit / mies. (zł)</small></h2>
+  <h2>Okres budżetu</h2>
+  <div class="seg"><button data-per="week" class="${perW()?'on':''}">Tydzień</button><button data-per="month" class="${perW()?'':'on'}">Miesiąc</button></div>
+  <p class="hint">${perW()?'Pulpit pokazuje bieżący tydzień (pon–niedz.), a limity są tygodniowe.':'Pulpit pokazuje bieżący miesiąc, a limity są miesięczne.'} Przy zmianie okresu limity przeliczą się automatycznie.</p>
+  <h2>Pieniądze na start</h2>
+  <div class="set"><div class="cat"><span class="nm">Ile masz już odłożone (zł)</span><input class="lim" style="width:120px" data-start="1" inputmode="decimal" placeholder="0" value="${S.start?String(S.start/100).replace('.',','):''}" aria-label="Kwota startowa"></div></div>
+  <p class="hint">Wpisz, ile pieniędzy masz teraz (konto + gotówka). Na pulpicie zobaczysz łączny stan: ta kwota plus przychody minus wydatki dodane w aplikacji. Pieniądze odłożone na cele też się w niej mieszczą.</p>
+  <h2>Kategorie wydatków <small>limit / ${perW()?'tydz.':'mies.'} (zł)</small></h2>
   <div class="set">${catRows('exp')}<div class="addc"><input id="newE" placeholder="Nowa kategoria wydatków"><button class="btn" data-cadd="exp">Dodaj</button></div></div>
   <p class="hint">Puste pole limitu = kategoria bez budżetu.</p>
   <h2>Źródła przychodów</h2>
@@ -302,6 +334,10 @@ function vSet(){
   <h2>Kopia zapasowa</h2>
   <div class="btns" style="justify-content:flex-start"><button class="btn" data-export>Eksportuj dane</button><button class="btn" data-import>Importuj z pliku</button>${S.tx.length?'':'<button class="btn" data-sample>Dane przykładowe</button>'}<button class="btn danger" data-wipe>Usuń wszystko</button></div>
   <p class="hint">Dane są zapisane tylko na tym telefonie. Rób eksport co jakiś czas i trzymaj plik np. w iCloud Drive – po zmianie telefonu wczytasz go przez „Importuj”.</p>
+  <h2>Bezpieczeństwo</h2>
+  ${L?'<div class="btns" style="justify-content:flex-start"><button class="btn" data-lockoff>Wyłącz blokadę Face ID</button></div><p class="hint">Aplikacja blokuje się przy starcie i po minucie w tle. Gdy Face ID nie zadziała, wpisz PIN zapasowy.</p>'
+   :canLock()?'<div class="btns" style="justify-content:flex-start"><button class="btn pri" data-lockon>Włącz blokadę Face ID</button></div><p class="hint">Przy każdym otwarciu aplikacja poprosi o Face ID (albo kod telefonu).</p>'
+   :'<p class="hint" style="margin-top:0">Blokada Face ID jest dostępna w aplikacji zainstalowanej na iPhonie.</p>'}
   <h2>Instalacja na iPhonie</h2>
   <p class="hint" style="margin-top:0">Otwórz tę stronę w Safari → przycisk Udostępnij → „Do ekranu początkowego”. Aplikacja uruchomi się na pełnym ekranie i będzie działać bez internetu.</p>`;
 }
@@ -313,6 +349,44 @@ function render(){
   if(view==='hist')histList();
   $('#nav').innerHTML=NAV.map(([k,l,p])=>`<button data-nav="${k}" class="${view===k?'on':''}" aria-label="${l}"><svg viewBox="0 0 24 24">${p}</svg>${l}</button>`).join('');
   $('#fab').style.display=view==='set'||view==='goals'?'none':'';
+}
+
+/* ---------- blokada Face ID (WebAuthn) ---------- */
+const LK='portfel.lock';
+let L=null;try{L=JSON.parse(localStorage.getItem(LK))}catch(e){}
+const b64=buf=>btoa(String.fromCharCode(...new Uint8Array(buf)));
+const unb64=x=>Uint8Array.from(atob(x),c=>c.charCodeAt(0));
+const rand=n=>crypto.getRandomValues(new Uint8Array(n));
+async function sha(x){return b64(await crypto.subtle.digest('SHA-256',new TextEncoder().encode('portfel:'+x)))}
+function canLock(){try{return!!(window.PublicKeyCredential&&navigator.credentials&&window.isSecureContext&&window.top===window)}catch(e){return false}}
+function showLock(){if(!L)return;closeSheet();$('#lkE').textContent='';$('#lkP').value='';$('#lock').classList.add('on')}
+function unlock(){$('#lock').classList.remove('on')}
+$('#lkF').addEventListener('click',async()=>{
+  try{await navigator.credentials.get({publicKey:{challenge:rand(32),allowCredentials:[{type:'public-key',id:unb64(L.id)}],userVerification:'required',timeout:60000}});unlock()}
+  catch(e){$('#lkE').textContent='Nie udało się. Spróbuj ponownie albo wpisz PIN.'}
+});
+$('#lkP').addEventListener('input',async e=>{
+  const v=e.target.value.replace(/\D/g,'');e.target.value=v;
+  if(v.length===4){if(await sha(v)===L.pin)unlock();else{$('#lkE').textContent='Zły PIN.';e.target.value=''}}
+});
+let hiddenAt=0;
+document.addEventListener('visibilitychange',()=>{if(document.hidden)hiddenAt=Date.now();else if(L&&Date.now()-hiddenAt>60000)showLock()});
+function lockSheet(){
+  openSheet(`<h3>Blokada Face ID</h3><p style="margin:0 0 12px;color:var(--mut)">Najpierw ustaw 4-cyfrowy PIN zapasowy – przyda się, gdyby Face ID kiedyś nie zadziałało. Potem iPhone zapyta, czy zapisać klucz dostępu dla Portfela – potwierdź.</p>
+  <label class="fld">PIN zapasowy<input id="nP" inputmode="numeric" maxlength="4" type="password" autocomplete="off"></label><div class="err" id="nE"></div>
+  <div class="act"><button class="btn pri" id="nOk">Włącz Face ID</button></div>`,()=>{
+    $('#nOk').onclick=async()=>{
+      const p=$('#nP').value;
+      if(!/^\d{4}$/.test(p))return $('#nE').textContent='PIN musi mieć 4 cyfry.';
+      try{
+        const c=await navigator.credentials.create({publicKey:{challenge:rand(32),rp:{name:'Portfel'},user:{id:rand(16),name:'Portfel',displayName:'Portfel'},
+          pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-257}],
+          authenticatorSelection:{authenticatorAttachment:'platform',userVerification:'required',residentKey:'preferred'},timeout:60000}});
+        L={id:b64(c.rawId),pin:await sha(p)};
+        localStorage.setItem(LK,JSON.stringify(L));closeSheet();render();toast('Blokada Face ID włączona');
+      }catch(e){$('#nE').textContent='Nie udało się włączyć Face ID ('+(e.name||'błąd')+').'}
+    };
+  });
 }
 
 /* ---------- arkusze (okna) ---------- */
@@ -341,7 +415,7 @@ function txSheet(t){
       if(!/^\d{4}-\d{2}-\d{2}$/.test(date))return $('#fE').textContent='Wybierz datę.';
       const rec={id:t?t.id:uid(),type,amount,cat:cid,date,note:$('#fN').value.trim(),ts:t?t.ts:Date.now()};
       if(ed)S.tx[S.tx.findIndex(x=>x.id===t.id)]=rec;else S.tx.push(rec);
-      save();cur=monthOf(date);closeSheet();render();toast(ed?'Zapisano zmiany':(type==='exp'?'Dodano wydatek':'Dodano przychód'));
+      save();cur=monthOf(date);curW=weekStart(date);closeSheet();render();toast(ed?'Zapisano zmiany':(type==='exp'?'Dodano wydatek':'Dodano przychód'));
     };
     if(ed)$('#fX').onclick=()=>{const i=S.tx.findIndex(x=>x.id===t.id);const [del]=S.tx.splice(i,1);save();closeSheet();render();toast('Usunięto transakcję',()=>{S.tx.push(del);save();render()})};
   });
@@ -404,7 +478,7 @@ function exportData(){
 $('#fileIn').addEventListener('change',e=>{
   const f=e.target.files[0];if(!f)return;const r=new FileReader();
   r.onload=()=>{try{const d=JSON.parse(r.result);if(!Array.isArray(d.tx)||!d.cats||!Array.isArray(d.goals))throw 0;
-    confirmBox(`Wczytać kopię z ${d.tx.length} transakcjami? Obecne dane zostaną zastąpione.`,'Wczytaj kopię',()=>{S=d;save();render();toast('Wczytano kopię')})}
+    confirmBox(`Wczytać kopię z ${d.tx.length} transakcjami? Obecne dane zostaną zastąpione.`,'Wczytaj kopię',()=>{S=d;migrate();save();render();toast('Wczytano kopię')})}
     catch(err){toast('To nie jest plik kopii Portfela')}e.target.value=''};
   r.readAsText(f);
 });
@@ -412,7 +486,7 @@ $('#fileIn').addEventListener('change',e=>{
 function sample(){
   const d=new Date(),rnd=(a,b)=>a+Math.floor(Math.random()*(b-a+1));
   const B={e0:900,e1:200,e2:250,e3:300,e4:300,e5:150,e6:100};
-  for(const c of S.cats.exp)if(B[c.id])c.budget=B[c.id]*100;
+  for(const c of S.cats.exp)if(B[c.id])c.budget=Math.round(B[c.id]*(perW()?12/52:1))*100;if(!S.start)S.start=450000;
   const notes={e0:['Biedronka','Lidl','obiad na mieście','kebab','Żabka'],e1:['bilet miesięczny','paliwo','Bolt'],e2:['kino','koncert','Spotify'],e3:['odżywka białkowa','opłata klubowa','kreatyna'],e4:['ubrania','słuchawki','buty'],e5:['telefon','internet'],e6:['książka','kurs online']};
   for(let k=0;k<3;k++){
     const y=d.getFullYear(),m=d.getMonth()-k,last=k===0?d.getDate():new Date(y,m+1,0).getDate();
@@ -435,6 +509,8 @@ document.addEventListener('click',e=>{
   const ds=b.dataset;
   if(ds.nav){view=ds.nav;render();scrollTo(0,0)}
   else if(ds.mon){cur=shiftM(cur,+ds.mon);render()}
+  else if(ds.wk){curW=addD(curW,7*ds.wk);render()}
+  else if(ds.per){if(ds.per!==S.period){const f=ds.per==='week'?12/52:52/12;for(const c of S.cats.exp)if(c.budget)c.budget=Math.round(c.budget*f/100)*100;S.period=ds.per;curW=weekStart(today());cur=monthOf(today());save();render();toast(ds.per==='week'?'Budżet tygodniowy':'Budżet miesięczny')}}
   else if(ds.edit){txSheet(S.tx.find(t=>t.id===ds.edit))}
   else if('add' in ds){txSheet()}
   else if(ds.ft){fType=ds.ft;document.querySelectorAll('[data-ft]').forEach(x=>x.classList.toggle('on',x===b));histList()}
@@ -449,6 +525,8 @@ document.addEventListener('click',e=>{
     const fallback=list.find(x=>x.id!==id&&x.name==='Inne')||list.find(x=>x.id!==id);
     confirmBox(`Usunąć kategorię „${esc(c.name)}”?${used?` ${used} transakcji przejdzie do „${esc(fallback.name)}”.`:''}`,'Usuń',()=>{
       S.tx.forEach(t=>{if(t.type===type&&t.cat===id)t.cat=fallback.id});S.cats[type]=list.filter(x=>x.id!==id);save();render()})}
+  else if('lockon' in ds)lockSheet();
+  else if('lockoff' in ds)confirmBox('Aplikacja przestanie prosić o Face ID przy otwieraniu.','Wyłącz blokadę',()=>{try{localStorage.removeItem(LK)}catch(e){}L=null;render();toast('Blokada wyłączona')});
   else if('export' in ds)exportData();
   else if('import' in ds)$('#fileIn').click();
   else if('sample' in ds)sample();
@@ -458,11 +536,13 @@ $('#fab').addEventListener('click',()=>txSheet());
 document.addEventListener('input',e=>{if(e.target.id==='q'){q=e.target.value;histList()}});
 document.addEventListener('change',e=>{
   const t=e.target;
+  if(t.dataset.start){S.start=t.value.trim()?parseAmt(t.value):0;save()}
   if(t.dataset.cb){const c=S.cats.exp.find(x=>x.id===t.dataset.cb);c.budget=t.value.trim()?parseAmt(t.value):0;save()}
   if(t.dataset.cn){const[type,id]=t.dataset.cn.split(':'),c=S.cats[type].find(x=>x.id===id),n=t.value.trim();if(n){c.name=n;save()}else t.value=c.name}
 });
 
 render();
+showLock();
 try{if('serviceWorker' in navigator&&window.top===window&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{})}catch(e){}
 }
 </script>

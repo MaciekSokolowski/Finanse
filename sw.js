@@ -1,5 +1,5 @@
 // Portfel – service worker: działa offline, a przy połączeniu pobiera nowszą wersję aplikacji
-const CACHE = 'portfel-v1';
+const CACHE = 'portfel-v3';
 const ASSETS = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 
 self.addEventListener('install', e => {
